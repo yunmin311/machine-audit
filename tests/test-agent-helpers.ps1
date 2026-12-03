@@ -42,7 +42,7 @@ try {
   Assert (Test-Path -LiteralPath $bMdPath) "probe -Action env -WriteMarkdown 写出基线 MD"
 
   $bjEnv = Get-Content -LiteralPath $bJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  Assert ($bjEnv.schema_version -eq "1.2" -and $bjEnv.meta.skill_version -eq "1.0.1" -and @($bjEnv.top_dirs).Count -eq 0) "env 输出 schema_version=1.2, skill_version=1.0.1, top_dirs=[]"
+  Assert ($bjEnv.schema_version -eq "1.2" -and $bjEnv.meta.skill_version -eq "1.0.2" -and @($bjEnv.top_dirs).Count -eq 0) "env 输出 schema_version=1.2, skill_version=1.0.2, top_dirs=[]"
   Assert (($null -ne $bjEnv.environment.os) -and ($null -ne $bjEnv.environment.privilege) -and ($null -ne $bjEnv.environment.cloud_redirection) -and (@($bjEnv.drives).Count -gt 0)) "env 输出含 os/privilege/cloud_redirection/drives 全部约定字段"
 
   & $hostExe -NoProfile -ExecutionPolicy Bypass -File $checker -Path $bJsonPath | Out-Null
@@ -510,6 +510,79 @@ try {
   Assert ($wdFlag -eq 1) "space 捕获尾随空格畸形目录名 weird-name"
   $pfItem = $sp10.hygiene_flags | Where-Object { $_.kind -eq 'portfolio-loose-files' } | Select-Object -First 1
   Assert ($null -ne $pfItem -and $pfItem.note -match 'stray-report\.md' -and ($pfItem.note -notmatch 'AGENTS\.md')) "space 捕获多项目总根散件 stray-report.md 且放行 AGENTS.md"
+
+  # ---- 11. WSL 跨边界审计（远程 server 堆积 · 应用私有日志 · 状态重置陷阱 · 代理非对称，v1.0.2）----
+  $wslAppRoot = Join-Path $WorkRoot 'mock-appdata'
+  $agLogDir = Join-Path $wslAppRoot 'Antigravity\logs'
+  $ideLogDir = Join-Path $wslAppRoot 'Antigravity IDE\logs'
+  $ideUserDir = Join-Path $wslAppRoot 'Antigravity IDE\User'
+  $codeUserDir = Join-Path $wslAppRoot 'Code\User'
+  [void][IO.Directory]::CreateDirectory($agLogDir)
+  [void][IO.Directory]::CreateDirectory($ideLogDir)
+  [void][IO.Directory]::CreateDirectory($ideUserDir)
+  [void][IO.Directory]::CreateDirectory($codeUserDir)
+
+  $utf8NoBomT = New-Object System.Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText((Join-Path $agLogDir 'main.log'), @(
+    '2026-12-03 10:52:52 [info] [WSL] Downloading server binary from https://example.invalid/2.37.0/language_server',
+    '2026-12-03 11:11:39 [info] [WSL] Downloading server binary from https://example.invalid/2.37.0/language_server',
+    '2026-12-03 11:20:01 [error] WSL setup failed: terminated',
+    '2026-12-03 11:24:53 [info] Loading URL: https://127.0.0.1:53768/#t=secret_tok_123'
+  ) -join "`n", $utf8NoBomT)
+  [IO.File]::WriteAllText((Join-Path $wslAppRoot 'Antigravity\wsl_state.json'), '{"distro":""}', $utf8NoBomT)
+  [IO.File]::WriteAllText((Join-Path $ideLogDir 'remote.log'), '2026-12-03 11:30:00 [error] WebSocket close with status code 1006', $utf8NoBomT)
+  [IO.File]::WriteAllText((Join-Path $ideUserDir 'settings.json'), '{ "update.mode": "default" }', $utf8NoBomT)
+  [IO.File]::WriteAllText((Join-Path $codeUserDir 'settings.json'), '{ "update.mode": "manual" }', $utf8NoBomT)
+
+  $wslFixObj = [ordered]@{
+    wsl_list_raw = "N`0A`0M`0E`0 `0 `0S`0T`0A`0T`0E`0 `0 `0V`0E`0R`0S`0I`0O`0N`0`r`n* Ubuntu-24.04   Running   2`r`n  Debian         Stopped   2`r`n"
+    lxss_entries = @(
+      [ordered]@{ name = 'Ubuntu-24.04'; version = 2; base_path = 'C:\mock\wsl\u24'; vhdx_path = 'C:\mock\wsl\u24\ext4.vhdx'; vhdx_bytes = [int64]43969727693 },
+      [ordered]@{ name = 'Debian';       version = 2; base_path = 'C:\mock\wsl\deb'; vhdx_path = 'C:\mock\wsl\deb\ext4.vhdx'; vhdx_bytes = [int64]2147483648 },
+      [ordered]@{ name = 'OldDistro';    version = 2; base_path = 'C:\mock\wsl\old'; vhdx_path = '';                          vhdx_bytes = [int64]0 }
+    )
+    server_lines_by_distro = [ordered]@{
+      'Ubuntu-24.04' = @(
+        'DIR|.antigravity-server|1887437|8|2.32.1,2.32.2,2.33.0,2.34.0,2.35.1,2.35.2,2.36.0,2.37.0',
+        'DIR|.antigravity-ide-server|224256|2|2.6.0-aaa,2.7.0-bbb'
+      )
+    }
+    net_probe_lines_by_distro = [ordered]@{
+      'Ubuntu-24.04' = @(
+        'PROXY|http=http://alice:secret@127.0.0.1:7897|https=http://alice:secret@127.0.0.1:7897|all=http://127.0.0.1:7897',
+        'NET|https://storage.googleapis.com|400|0||000|35|curl: (35) SSL connect error'
+      )
+    }
+  }
+  $wslFixPath = Join-Path $WorkRoot 'wsl-fixture.json'
+  [IO.File]::WriteAllText($wslFixPath, ($wslFixObj | ConvertTo-Json -Depth 8), $utf8NoBomT)
+
+  $w11a = & $hostExe -NoProfile -Command "& '$probe' -Action wsl -AppDataRoot '$wslAppRoot' -WslFixtureJson '$wslFixPath'" | Out-String | ConvertFrom-Json
+  $debObj = $w11a.distros | Where-Object { $_.name -eq 'Debian' } | Select-Object -First 1
+  $u24Obj = $w11a.distros | Where-Object { $_.name -eq 'Ubuntu-24.04' } | Select-Object -First 1
+  $hasStopRestr = @($w11a.restrictions | Where-Object { $_.kind -eq 'stopped_distro' -and $_.scope -eq 'Debian' }).Count -eq 1
+  Assert ($LASTEXITCODE -eq 0 -and @($w11a.distros).Count -eq 2 -and $w11a.registry_mismatch -eq $true -and ($w11a.hidden_in_lxss -contains 'OldDistro') -and $u24Obj.vhdx_gb -eq 40.95 -and $debObj.internal_scan_status -eq '受限' -and $hasStopRestr) "wsl 解析 UTF-16 发行版与 Lxss 隐藏项、测量 VHDX，且停止态发行版标受限不拉起 VM"
+
+  $bloatCount = @($u24Obj.remote_servers | Where-Object { $_.bloat_flag -eq $true }).Count
+  $hasBloatFinding = @($w11a.findings | Where-Object { $_.id -eq 'wsl_server_bloat' }).Count -ge 2
+  Assert ($bloatCount -eq 2 -and $hasBloatFinding) "wsl 检出运行中发行版内 App/IDE remote server 版本与体量堆积（2 项 bloat_flag）"
+
+  $agLogItem = $w11a.app_private_logs | Where-Object { $_.app -eq 'Antigravity' } | Select-Object -First 1
+  $ideLogItem = $w11a.app_private_logs | Where-Object { $_.app -eq 'Antigravity IDE' } | Select-Object -First 1
+  $rawSamples = ($agLogItem.samples -join ' ')
+  Assert ($null -ne $agLogItem -and $agLogItem.retry_storm -eq $true -and $agLogItem.failure_signature_hits -ge 1 -and ($rawSamples -notmatch 'secret_tok_123') -and $null -ne $ideLogItem -and $ideLogItem.failure_signature_hits -ge 1) "wsl 扫描应用私有日志命中下载重试风暴与 1006 失败签名且自动脱敏 token"
+
+  $resetItem = $w11a.state_reset_traps | Where-Object { $_.app -eq 'Antigravity' } | Select-Object -First 1
+  $hasResetFinding = @($w11a.findings | Where-Object { $_.id -eq 'wsl_state_reset_after_failure' -and $_.severity -eq 'P1' }).Count -eq 1
+  Assert ($null -ne $resetItem -and $resetItem.reset_after_failure -eq $true -and $hasResetFinding) "wsl 识别 wsl_state.json 空 distro 合并近期失败日志为状态重置陷阱（P1）"
+
+  $advApps = @($w11a.update_advisories | ForEach-Object { $_.app })
+  Assert (($advApps -contains 'Antigravity IDE') -and ($advApps -notcontains 'VS Code')) "wsl 仅对自动更新开启的 IDE 输出 update.mode 建议并放行 manual"
+
+  $w11b = & $hostExe -NoProfile -Command "& '$probe' -Action wsl -AppDataRoot '$wslAppRoot' -WslFixtureJson '$wslFixPath' -IncludeNetProbe" | Out-String | ConvertFrom-Json
+  $npT = $w11b.network_probe.targets | Select-Object -First 1
+  $hasAsymFinding = @($w11b.findings | Where-Object { $_.id -eq 'wsl_proxy_asymmetry' -and $_.severity -eq 'P1' }).Count -eq 1
+  Assert ($w11a.network_probe.coverage -eq '未检查' -and $w11b.network_probe.coverage -eq '完整检查' -and $npT.broken -eq $true -and ($npT.proxy_env.http_proxy -eq 'http://***@127.0.0.1:7897') -and $hasAsymFinding) "wsl 默认跳过网络探测（未检查），传 -IncludeNetProbe 检出代理 400 / 直连 SSL 非对称故障并脱敏凭据"
 
   Write-Host ""
   if ($script:pass) { Write-Host "全部通过" -ForegroundColor Green } else { Write-Host "存在失败断言" -ForegroundColor Red }

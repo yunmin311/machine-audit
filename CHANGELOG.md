@@ -2,6 +2,14 @@
 
 > 倒序排列：最新在最上。`0.6.0` 与 `0.6.4` 两个版本号跳过未发布（改动并入相邻条目）。
 
+## 1.0.2 — 2026-12-03（WSL 跨边界审计：远程 Server 堆积 · 应用私有失败日志与状态重置陷阱 · WSL 代理非对称探测）
+
+针对真实环境中暴露的 Windows↔WSL 跨边界盲区（WSL `ext4.vhdx` 内部 IDE/Agent remote server 按版本静默堆积、Electron/IDE 下载大二进制被 `terminated` 中断却不落 Windows 事件日志、失败后 `wsl_state.json` 被清空造成"从未配置"假象，以及 WSL 内代理返回 HTTP 400 而直连报 `SSL connect error` 的非对称故障）完成只读脚本与全阶段规范补盲：
+
+- **统一只读探测新增 `-Action wsl` (`scripts/probe.ps1`)**：公开脚本仍维持 `3` 个；`-Action wsl` 支持 UTF-16 安全解析 `wsl -l -v` 并核对 `HKCU Lxss` 注册表隐藏项与 `ext4.vhdx` 体积；默认仅对 `Running` 发行版做内部只读巡检（`Stopped` 发行版标 `受限` 不隐式拉起 VM），检出常见 IDE/Agent 远端 server（`.vscode-server`/`.cursor-server`/`.windsurf-server`/`.trae-server`/`.antigravity-server`/`.antigravity-ide-server`/`.kiro-server`/`.codeium`）版本与体量堆积；自动扫描 `%APPDATA%` 下应用私有日志的下载重试风暴与 `WSL setup failed`/`terminated`/`1006` 签名（自动脱敏 `#t=` token）、识别 `wsl_state.json` 空 `distro` 重置陷阱（P1）及 IDE `update.mode` 风险；可选 `-IncludeNetProbe` 在征得流量同意后执行纯只读 WSL 代理 vs 直连对照探测并脱敏代理凭据。
+- **跨阶段规范补盲 (`SKILL.md` · `references/`)**：更新 `stage-05-virtualization.md`、`stage-09-logs.md`、`stage-10-agents.md`、`stage-16-network.md` 与 `SKILL.md` 路由表，打通「VHDX 静默增长 → 私有日志与状态重置 → 供应链手动更新/低并发 Windows 侧分段预置（建议 8 路 + 原子替换）→ WSL 代理非对称」完整证据链。
+- **离线回归测试扩充 (`tests/test-agent-helpers.ps1`)**：新增第 11 节 `6` 条确定性离线断言（`-WslFixtureJson` + 合成 `%APPDATA%` 夹具，不依赖本机 WSL 或公网），`test-agent-helpers.ps1` 增至 `77` 条，全套共计 **`160`** 条（`50 + 33 + 77`）全部通过。
+
 ## 1.0.1 — 2026-11-19（工作区总根防污染 · 伪空壳与同源远端分身识别 · 回收站快照）
 
 针对真实长期使用中出现的"客户端在盘根反复生成时间戳空壳（如 `YYYY-MM-DD-HH-mm-ss` 内仅含 `2KB` `.workbuddy/memory`）、删除后积压回收站、多项目容器根一级散落文件与同源兄弟克隆目录、以及末尾控制字符/尾随空格异常目录名"完成只读探测增强与规范加固：

@@ -9,7 +9,7 @@ description: >-
   at runtime instead of assuming machine type; diagnosis is read-only and mutations
   require an approved plan batch with before/after verification.
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
   category: "system-health"
   platforms: "windows (v2 roadmap: macOS/Linux)"
   scope: "diagnose-plan-execute-gated"
@@ -58,14 +58,14 @@ metadata:
 | 安全吗 / 防火墙端口暴露 / 陌生根证书 | `references/stage-07-security.md` |
 | 开机莫名自启 / 怀疑被浏览器或任务劫持 | `references/stage-08-persistence.md` |
 | 备份够不够 / 仓库同步是真是假 | `references/stage-11-backup.md` + `scripts/project-doctor.ps1` |
-| 网络慢 / 代理黑洞 / VPN / 测三目标链路基线 | `references/stage-16-network.md` |
+| 网络慢 / 代理黑洞 / VPN / WSL 代理非对称 / 测三目标链路基线 | `references/stage-16-network.md` + `scripts/probe.ps1 -Action wsl -IncludeNetProbe` |
 | 删不干净 / 死快捷方式 / 伪空壳 / 控制字符名 / 服务空跑 | `references/stage-15-residue.md` |
 | 要动手删改 / 出批前预览 / 验空间真释放了 | `references/execution-safety.md` + `docs/design/execution-safety.md` + `scripts/probe.ps1 -Action delta` |
 | 写报告 / 基线校验 / 与上一轮做结构 diff | `references/stage-13-report.md` + `assets/baseline.schema.json` + `scripts/baseline-check.ps1` |
 | 文档或笔记爆炸 / 会话与工作日志膨胀 | `references/memory-hygiene.md` + `scripts/probe.ps1 -Action docs` |
-| 虚拟机 / 模拟器 / 怀疑隐藏 WSL 或孤儿 vhdx | `references/stage-05-virtualization.md` |
+| 虚拟机 / 模拟器 / WSL server 堆积或安装失败 / 孤儿 vhdx | `references/stage-05-virtualization.md` + `scripts/probe.ps1 -Action wsl` |
 | 查最近新装了什么软件、系统服务或自启变化 | `references/stage-06-software-diff.md` |
-| 系统频繁出错 / 软件闪退查堆栈与噪音基线 | `references/stage-09-logs.md` |
+| 系统频繁出错 / 软件闪退 / 应用私有 WSL 安装失败日志 | `references/stage-09-logs.md` |
 | AI Agent 缓存与时间戳壳 / 沙箱账户 / 凭据进同步盘 | `references/stage-10-agents.md` |
 | 硬件驱动固件 / 目录规则 / 终端崩溃 / 性能压测 / 照片原片 | `references/stage-01-hardware.md` / `stage-03-rules.md` / `stage-12-terminals.md` / `stage-14-benchmark.md` / `stage-17-media.md` |
 

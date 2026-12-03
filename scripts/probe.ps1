@@ -1,8 +1,8 @@
 ﻿<#
 .SYNOPSIS
-  probe.ps1 - 整机审查统一只读探测工具 v1.2（PS 5.1 兼容，-Action env|space|docs|delta|rules|dupes）
+  probe.ps1 - 整机审查统一只读探测工具 v1.3（PS 5.1 兼容，-Action env|space|docs|delta|rules|dupes|wsl）
 .DESCRIPTION
-  通过 -Action 选择六项只读测量之一（绝不修改被测目录或删除文件）：
+  通过 -Action 选择七项只读测量之一（绝不修改被测目录或删除文件）：
   - env   : 按 references/stage-00-bootstrap.md 与 assets/baseline.schema.json (1.2) 采集
             环境档位、权限/KFM/杀软、快速 MFT 工具探测与卷级空间账目，输出标准基线 JSON。
   - space : 按 references/stage-02-disk.md 安全枚举 -Roots/-TopDirs（跳过 ReparsePoint，
@@ -16,18 +16,23 @@
             估算可回收体量并列出原生建议命令（绝不自动执行或修改文件）。
   - dupes : 四级漏斗只读查重（0 字节/云占位跳过 → 大小分组+NTFS 硬链接归簇 → 首尾 4KB 局部哈希 →
             流式全文件 SHA256），绝不触发云文件回源下载，绝不误判 hardlink 为可释放空间。
+  - wsl   : 按 references/stage-05-virtualization.md / references/stage-09-logs.md / references/stage-16-network.md
+            只读盘点 WSL 发行版与 Lxss 注册表一致性、ext4.vhdx 体积、运行中发行版内 IDE/Agent remote server 堆积、
+            %APPDATA% 应用私有 WSL 安装失败日志与 wsl_state.json 重置陷阱、IDE update.mode；
+            可选 -IncludeNetProbe 在征得同意后做 WSL 代理 vs 直连非对称探测。
 用法:
   powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action env -OutDir '.\out' -WriteMarkdown"
   powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action space -Roots @('D:\ProjA','E:\ProjB') -Baseline '.\out\baseline-20261117.json'"
   powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action rules"
   powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action dupes -Roots @('D:\Downloads') -MinSizeMB 10"
   powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action docs -Roots @('D:\ProjA') -OutFile '.\hygiene.md'"
+  powershell.exe -NoProfile -Command "& '.\scripts\probe.ps1' -Action wsl"
   .\scripts\probe.ps1 -Action delta -DeltaMode Snapshot -Drive E: -OutFile "$env:TEMP\before.json"
   .\scripts\probe.ps1 -Action delta -DeltaMode Compare -Drive E: -BeforeFile "$env:TEMP\before.json" -LogicalBytes 52428800
 #>
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet("env","space","docs","delta","rules","dupes")]
+  [ValidateSet("env","space","docs","delta","rules","dupes","wsl")]
   [string]$Action,
 
   [string[]]$Roots = @(),
@@ -71,10 +76,18 @@ param(
   [string]$Drive = "",
   [string]$BeforeFile = "",
   [int64]$LogicalBytes = 0,
-  [switch]$QuarantineMode
+  [switch]$QuarantineMode,
+
+  [string[]]$Distros = @(),
+  [switch]$StartStopped,
+  [switch]$IncludeNetProbe,
+  [string[]]$NetTargets = @("https://storage.googleapis.com","https://edgedl.me.gvt1.com","https://github.com"),
+  [int]$WslLogDays = 7,
+  [string]$AppDataRoot = "",
+  [string]$WslFixtureJson = ""
 )
 
-$SKILL_VERSION = "1.0.1"
+$SKILL_VERSION = "1.0.2"
 $SCHEMA_VERSION = "1.2"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $utf8Bom = New-Object System.Text.UTF8Encoding($true)
@@ -1916,6 +1929,509 @@ function Invoke-DupesAction {
   exit 0
 }
 
+function Invoke-ProcessCapture {
+  param(
+    [string]$FilePath,
+    [string]$Arguments,
+    [int]$TimeoutMs = 20000,
+    [System.Text.Encoding]$StdOutEncoding = $null
+  )
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FilePath
+  $psi.Arguments = $Arguments
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  if ($null -ne $StdOutEncoding) {
+    $psi.StandardOutputEncoding = $StdOutEncoding
+    $psi.StandardErrorEncoding = $StdOutEncoding
+  }
+  $p = New-Object System.Diagnostics.Process
+  $p.StartInfo = $psi
+  try {
+    [void]$p.Start()
+    try { $p.StandardInput.Close() } catch { }
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutMs)) {
+      try { $p.Kill() } catch { }
+      return [ordered]@{ ok = $false; timed_out = $true; exit_code = -1; stdout = ""; stderr = "timeout" }
+    }
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $stderr = $errTask.GetAwaiter().GetResult()
+    return [ordered]@{ ok = ($p.ExitCode -eq 0); timed_out = $false; exit_code = $p.ExitCode; stdout = $stdout; stderr = $stderr }
+  } catch {
+    return [ordered]@{ ok = $false; timed_out = $false; exit_code = -1; stdout = ""; stderr = $_.Exception.Message }
+  } finally {
+    try { $p.Dispose() } catch { }
+  }
+}
+
+function Parse-WslListVerbose {
+  param([string]$RawText)
+  $items = New-Object System.Collections.ArrayList
+  if ([string]::IsNullOrWhiteSpace($RawText)) { return @() }
+  $clean = $RawText -replace "`0", "" -replace ([char]0xFEFF), "" -replace "`r", ""
+  $lines = @($clean -split "`n")
+  $headerSkipped = $false
+  foreach ($ln in $lines) {
+    $t = $ln.Trim()
+    if ([string]::IsNullOrWhiteSpace($t)) { continue }
+    if (-not $headerSkipped) {
+      if ($t -match '^(NAME|名称|名稱)\s+' -or $t -match '\bSTATE\b' -or $t -match '\bVERSION\b') {
+        $headerSkipped = $true
+        continue
+      }
+    }
+    $isDef = $false
+    $body = $t
+    if ($body.StartsWith('*')) {
+      $isDef = $true
+      $body = $body.Substring(1).Trim()
+    }
+    if ($body -match '^(.+?)\s{2,}(Running|Stopped|Installing|Uninstalling|Converting)\s+(\d+)\s*$') {
+      [void]$items.Add([ordered]@{
+        name       = $Matches[1].Trim()
+        state      = $Matches[2].Trim()
+        version    = [int]$Matches[3]
+        is_default = $isDef
+      })
+    }
+  }
+  return @($items.ToArray())
+}
+
+function Sanitize-ProxyUrl {
+  param([string]$Url)
+  if ([string]::IsNullOrWhiteSpace($Url)) { return "" }
+  return ($Url -replace '://[^/@\s]+@', '://***@')
+}
+
+function Invoke-WslAction {
+  $genAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+  $restrictions = New-Object System.Collections.ArrayList
+  $findings = New-Object System.Collections.ArrayList
+  $fixture = $null
+  if (-not [string]::IsNullOrWhiteSpace($WslFixtureJson)) {
+    if (-not (Test-Path -LiteralPath $WslFixtureJson)) {
+      Write-Error "WslFixtureJson 不存在: $WslFixtureJson"
+      exit 1
+    }
+    $fixture = Get-Content -LiteralPath $WslFixtureJson -Raw -Encoding UTF8 | ConvertFrom-Json
+  }
+
+  $appRoot = if (-not [string]::IsNullOrWhiteSpace($AppDataRoot)) { $AppDataRoot } else { $env:APPDATA }
+
+  # 1. Enumerate WSL distros (wsl.exe -l -v) & Lxss registry
+  $wslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
+  $wslAvailable = ($null -ne $fixture) -or (Test-Path -LiteralPath $wslExe)
+  $listedDistros = @()
+  $lxssEntries = @()
+
+  if ($null -ne $fixture) {
+    $listedDistros = @(Parse-WslListVerbose -RawText ([string]$fixture.wsl_list_raw))
+    if ($fixture.PSObject.Properties['lxss_entries'] -and $null -ne $fixture.lxss_entries) {
+      $lxssEntries = @($fixture.lxss_entries)
+    }
+  } elseif ($wslAvailable) {
+    $rList = Invoke-ProcessCapture -FilePath $wslExe -Arguments "-l -v" -TimeoutMs 15000 -StdOutEncoding ([System.Text.Encoding]::Unicode)
+    if ($rList.timed_out) {
+      [void]$restrictions.Add([ordered]@{ kind = "timeout"; scope = "wsl -l -v"; reason = "wsl.exe -l -v 超时" })
+    } elseif (-not $rList.ok -and [string]::IsNullOrWhiteSpace($rList.stdout)) {
+      [void]$restrictions.Add([ordered]@{ kind = "unavailable"; scope = "wsl -l -v"; reason = "wsl.exe 返回退出码 $($rList.exit_code)" })
+    } else {
+      $listedDistros = @(Parse-WslListVerbose -RawText $rList.stdout)
+    }
+    $lxssPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss"
+    if (Test-Path -LiteralPath $lxssPath) {
+      $subKeys = @(Get-ChildItem -LiteralPath $lxssPath -EA SilentlyContinue)
+      foreach ($sk in $subKeys) {
+        try {
+          $props = Get-ItemProperty -LiteralPath $sk.PSPath -EA SilentlyContinue
+          if ($props -and $props.DistributionName) {
+            $bp = [string]$props.BasePath
+            $bpClean = if ($bp.StartsWith('\\?\')) { $bp.Substring(4) } else { $bp }
+            $vhdxPath = ""
+            [int64]$vhdxBytes = 0
+            if ($bpClean -and (Test-Path -LiteralPath $bpClean)) {
+              $cand = Join-Path $bpClean "ext4.vhdx"
+              if (Test-Path -LiteralPath $cand) {
+                $vhdxPath = $cand
+                $vhdxBytes = (Get-Item -LiteralPath $cand -EA SilentlyContinue).Length
+              }
+            }
+            $lxssEntries += [ordered]@{
+              name       = [string]$props.DistributionName
+              version    = if ($null -ne $props.Version) { [int]$props.Version } else { 0 }
+              base_path  = $bpClean
+              vhdx_path  = $vhdxPath
+              vhdx_bytes = $vhdxBytes
+            }
+          }
+        } catch { }
+      }
+    }
+  } else {
+    [void]$restrictions.Add([ordered]@{ kind = "not_applicable"; scope = "wsl.exe"; reason = "本机未检测到 wsl.exe" })
+  }
+
+  # Reconcile wsl -l -v vs Lxss registry
+  $listedNames = @($listedDistros | ForEach-Object { $_.name })
+  $lxssByName = @{}
+  foreach ($le in $lxssEntries) { $lxssByName[[string]$le.name] = $le }
+  $hiddenInLxss = @($lxssEntries | Where-Object { $listedNames -notcontains [string]$_.name } | ForEach-Object { [string]$_.name })
+  $missingInLxss = @($listedNames | Where-Object { -not $lxssByName.ContainsKey($_) })
+  $registryMismatch = ($hiddenInLxss.Count -gt 0 -or $missingInLxss.Count -gt 0)
+  if ($registryMismatch) {
+    [void]$findings.Add([ordered]@{
+      id       = "wsl_registry_mismatch"
+      severity = "P2"
+      rule     = "stage-05"
+      fact     = "wsl -l -v 与 HKCU Lxss 注册表不一致（仅注册表: $($hiddenInLxss -join ','); 仅列表: $($missingInLxss -join ',')）"
+      impact   = "可能存在隐藏或残留发行版登记"
+    })
+  }
+
+  # 2. Inspect running (or requested) distros for internal remote server bloat
+  $distroResults = New-Object System.Collections.ArrayList
+  $netProbeTargets = New-Object System.Collections.ArrayList
+  $anyServerBloat = $false
+
+  $serverProbeSh = @'
+for d in .vscode-server .vscode-server-insiders .cursor-server .windsurf-server .trae-server .antigravity-server .antigravity-ide-server .kiro-server .codeium; do
+  p="$HOME/$d"
+  if [ -d "$p" ]; then
+    kb=$(du -sk "$p" 2>/dev/null | awk '{print $1}')
+    [ -z "$kb" ] && kb=0
+    vers=""
+    vc=0
+    if [ -d "$p/bin" ]; then
+      for v in "$p/bin"/*; do
+        if [ -d "$v" ]; then
+          bn=$(basename "$v")
+          vc=$((vc+1))
+          if [ -z "$vers" ]; then vers="$bn"; else vers="$vers,$bn"; fi
+        fi
+      done
+    fi
+    printf 'DIR|%s|%s|%s|%s\n' "$d" "$kb" "$vc" "$vers"
+  fi
+done
+'@ -replace "`r", ""
+
+  foreach ($d in $listedDistros) {
+    $dName = [string]$d.name
+    if ($Distros.Count -gt 0 -and ($Distros -notcontains $dName)) { continue }
+    $le = if ($lxssByName.ContainsKey($dName)) { $lxssByName[$dName] } else { $null }
+    [int64]$vhdxBytes = if ($null -ne $le -and $null -ne $le.vhdx_bytes) { [int64]$le.vhdx_bytes } else { 0 }
+    $vhdxGb = [math]::Round($vhdxBytes / 1GB, 2)
+    $vhdxPath = if ($null -ne $le) { [string]$le.vhdx_path } else { "" }
+
+    $shouldInspect = ($d.state -eq "Running") -or $StartStopped.IsPresent -or ($Distros.Count -gt 0)
+    $internalStatus = "未检查"
+    $servers = New-Object System.Collections.ArrayList
+    $rawServerLines = @()
+
+    if (-not $shouldInspect) {
+      $internalStatus = "受限"
+      [void]$restrictions.Add([ordered]@{
+        kind   = "stopped_distro"
+        scope  = $dName
+        reason = "发行版处于 $($d.state) 状态，默认不进入内部以免产生拉起 VM 副作用（传 -StartStopped 可强制检查）"
+      })
+    } else {
+      if ($null -ne $fixture) {
+        $internalStatus = "完整检查"
+        if ($fixture.PSObject.Properties['server_lines_by_distro'] -and $null -ne $fixture.server_lines_by_distro) {
+          $pObj = $fixture.server_lines_by_distro.PSObject.Properties[$dName]
+          if ($null -ne $pObj -and $null -ne $pObj.Value) { $rawServerLines = @($pObj.Value) }
+        }
+      } else {
+        $b64Sh = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($serverProbeSh))
+        $dArg = if ($dName -match '\s') { "`"$dName`"" } else { $dName }
+        $rSrv = Invoke-ProcessCapture -FilePath $wslExe -Arguments "-d $dArg --exec sh -c `"echo $b64Sh | base64 -d | sh`"" -TimeoutMs 25000 -StdOutEncoding ([System.Text.Encoding]::UTF8)
+        if ($rSrv.ok) {
+          $internalStatus = "完整检查"
+          $rawServerLines = @(($rSrv.stdout -replace "`r", "") -split "`n" | Where-Object { $_.Trim() -ne "" })
+        } else {
+          $internalStatus = "失败"
+          [void]$restrictions.Add([ordered]@{ kind = "wsl_exec_failed"; scope = $dName; reason = "内部只读探测失败: $($rSrv.stderr)" })
+        }
+      }
+
+      foreach ($sl in $rawServerLines) {
+        if ($sl -match '^DIR\|([^|]+)\|(\d+)\|(\d+)\|(.*)$') {
+          $sName = $Matches[1]
+          [int64]$sKb = [int64]$Matches[2]
+          $sMb = [math]::Round($sKb / 1024.0, 1)
+          [int]$vCount = [int]$Matches[3]
+          $vList = @()
+          if (-not [string]::IsNullOrWhiteSpace($Matches[4])) {
+            $vList = @($Matches[4] -split ',' | Where-Object { $_ -ne '' })
+          }
+          $isIde = ($sName -match 'ide-server|vscode-server|cursor-server|windsurf-server|trae-server')
+          $mbLimit = if ($isIde) { 500 } else { 1024 }
+          $verLimit = if ($isIde) { 1 } else { 2 }
+          $isBloat = ($sMb -gt $mbLimit) -or ($vCount -gt $verLimit)
+          if ($isBloat) {
+            $anyServerBloat = $true
+            [void]$findings.Add([ordered]@{
+              id       = "wsl_server_bloat"
+              severity = "P2"
+              rule     = "stage-05"
+              fact     = "WSL 发行版 $dName 内 ~/$sName 占用 ${sMb} MB，版本目录 ${vCount} 个（阈值: >${mbLimit}MB 或 >${verLimit} 个）"
+              impact   = "推高 ext4.vhdx 体积且旧版本长期无自动清理"
+            })
+          }
+          [void]$servers.Add([ordered]@{
+            name          = $sName
+            size_mb       = $sMb
+            version_count = $vCount
+            versions      = $vList
+            bloat_flag    = $isBloat
+          })
+        }
+      }
+
+      # Optional network / proxy asymmetry probe (opt-in only)
+      if ($IncludeNetProbe.IsPresent) {
+        $rawNetLines = @()
+        if ($null -ne $fixture) {
+          if ($fixture.PSObject.Properties['net_probe_lines_by_distro'] -and $null -ne $fixture.net_probe_lines_by_distro) {
+            $npObj = $fixture.net_probe_lines_by_distro.PSObject.Properties[$dName]
+            if ($null -ne $npObj -and $null -ne $npObj.Value) { $rawNetLines = @($npObj.Value) }
+          }
+        } else {
+          $tJoin = ($NetTargets -join ' ')
+          $netSh = "printf 'PROXY|http=%s|https=%s|all=%s\n' `"`$http_proxy`" `"`$https_proxy`" `"`$ALL_PROXY`"`nfor u in $tJoin; do`n  pout=`$(curl -sS -I --max-time 10 -o /dev/null -w '%{http_code}' `"`$u`" 2>&1); prc=`$?`n  if [ `"`$prc`" = '0' ]; then pcode=`"`$pout`"; perr=''; else pcode='000'; perr=`$(printf '%s' `"`$pout`" | tr '\r\n|' '   ' | cut -c1-80); fi`n  dout=`$(env -u http_proxy -u https_proxy -u ALL_PROXY -u HTTP_PROXY -u HTTPS_PROXY curl -sS -I --max-time 10 -o /dev/null -w '%{http_code}' `"`$u`" 2>&1); drc=`$?`n  if [ `"`$drc`" = '0' ]; then dcode=`"`$dout`"; derr=''; else dcode='000'; derr=`$(printf '%s' `"`$dout`" | tr '\r\n|' '   ' | cut -c1-80); fi`n  printf 'NET|%s|%s|%s|%s|%s|%s|%s\n' `"`$u`" `"`$pcode`" `"`$prc`" `"`$perr`" `"`$dcode`" `"`$drc`" `"`$derr`"`ndone`n"
+          $b64Net = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($netSh))
+          $dArgNet = if ($dName -match '\s') { "`"$dName`"" } else { $dName }
+          $rNet = Invoke-ProcessCapture -FilePath $wslExe -Arguments "-d $dArgNet --exec sh -c `"echo $b64Net | base64 -d | sh`"" -TimeoutMs 45000 -StdOutEncoding ([System.Text.Encoding]::UTF8)
+          if ($rNet.ok) {
+            $rawNetLines = @(($rNet.stdout -replace "`r", "") -split "`n" | Where-Object { $_.Trim() -ne "" })
+          } else {
+            [void]$restrictions.Add([ordered]@{ kind = "wsl_net_probe_failed"; scope = $dName; reason = "WSL 网络探测失败: $($rNet.stderr)" })
+          }
+        }
+
+        $proxyEnv = [ordered]@{ http_proxy = ""; https_proxy = ""; all_proxy = "" }
+        foreach ($nl in $rawNetLines) {
+          if ($nl -match '^PROXY\|http=(.*)\|https=(.*)\|all=(.*)$') {
+            $proxyEnv.http_proxy  = Sanitize-ProxyUrl $Matches[1]
+            $proxyEnv.https_proxy = Sanitize-ProxyUrl $Matches[2]
+            $proxyEnv.all_proxy   = Sanitize-ProxyUrl $Matches[3]
+          } elseif ($nl -match '^NET\|([^|]+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$') {
+            $u = $Matches[1]; $pc = $Matches[2]; $prc = $Matches[3]; $perr = $Matches[4].Trim()
+            $dc = $Matches[5]; $drc = $Matches[6]; $derr = $Matches[7].Trim()
+            $proxyBad = ($pc -eq '400' -or $pc -eq '000' -or $prc -ne '0')
+            $directBad = ($dc -eq '400' -or $dc -eq '000' -or $drc -ne '0')
+            $asym = ($proxyBad -ne $directBad) -or ($proxyBad -and $directBad)
+            if ($asym) {
+              [void]$findings.Add([ordered]@{
+                id       = "wsl_proxy_asymmetry"
+                severity = "P1"
+                rule     = "stage-16"
+                fact     = "WSL ($dName) 访问 $u 异常：带代理 HTTP=$pc (rc=$prc $perr)，清空代理 HTTP=$dc (rc=$drc $derr)"
+                impact   = "WSL 内 wget/curl 下载远端 IDE/Agent server 或依赖将持续失败"
+              })
+            }
+            [void]$netProbeTargets.Add([ordered]@{
+              distro      = $dName
+              target      = $u
+              proxy_env   = $proxyEnv
+              proxy_http  = $pc
+              proxy_rc    = $prc
+              proxy_err   = $perr
+              direct_http = $dc
+              direct_rc   = $drc
+              direct_err  = $derr
+              broken      = $asym
+            })
+          }
+        }
+      }
+    }
+
+    [void]$distroResults.Add([ordered]@{
+      name                 = $dName
+      state                = $d.state
+      version              = $d.version
+      is_default           = $d.is_default
+      vhdx_path            = $vhdxPath
+      vhdx_gb              = $vhdxGb
+      internal_scan_status = $internalStatus
+      remote_servers       = @($servers.ToArray())
+    })
+  }
+
+  # 3. Windows-side App Private WSL Logs, Reset-State Trap & IDE update.mode
+  $appLogResults = New-Object System.Collections.ArrayList
+  $stateResetTraps = New-Object System.Collections.ArrayList
+  $updateAdvisories = New-Object System.Collections.ArrayList
+  $anyLogFailure = $false
+  $cutoff = (Get-Date).AddDays(-[math]::Abs($WslLogDays))
+  $cutoff24h = (Get-Date).AddHours(-24)
+  $logFailPat = 'WSL setup failed|Failed to install the server|Downloading server binary|Error downloading server|Remote server installation fails|WebSocket close with status code 1006|terminated'
+
+  $appSpecs = @(
+    @{ name = "Antigravity";     log_rel = "Antigravity\logs";     state_rel = "Antigravity\wsl_state.json"; settings_rel = "" },
+    @{ name = "Antigravity IDE"; log_rel = "Antigravity IDE\logs"; state_rel = "";                           settings_rel = "Antigravity IDE\User\settings.json" },
+    @{ name = "VS Code";         log_rel = "Code\logs";            state_rel = "";                           settings_rel = "Code\User\settings.json" },
+    @{ name = "Cursor";          log_rel = "Cursor\logs";          state_rel = "";                           settings_rel = "Cursor\User\settings.json" },
+    @{ name = "Windsurf";        log_rel = "Windsurf\logs";        state_rel = "";                           settings_rel = "Windsurf\User\settings.json" },
+    @{ name = "Trae";            log_rel = "Trae\logs";            state_rel = "";                           settings_rel = "Trae\User\settings.json" },
+    @{ name = "Trae CN";         log_rel = "Trae CN\logs";         state_rel = "";                           settings_rel = "Trae CN\User\settings.json" }
+  )
+
+  if (-not [string]::IsNullOrWhiteSpace($appRoot) -and (Test-Path -LiteralPath $appRoot)) {
+    foreach ($spec in $appSpecs) {
+      $logDir = Join-Path $appRoot $spec.log_rel
+      $dlHits = 0
+      $failHits = 0
+      $samples = New-Object System.Collections.ArrayList
+      $scannedFiles = 0
+
+      if (Test-Path -LiteralPath $logDir) {
+        $recentLogs = @(Get-ChildItem -LiteralPath $logDir -Recurse -File -Filter "*.log" -EA SilentlyContinue |
+          Where-Object { $_.LastWriteTime -ge $cutoff } |
+          Sort-Object LastWriteTime -Descending |
+          Select-Object -First 20)
+        foreach ($lf in $recentLogs) {
+          $scannedFiles++
+          try {
+            $tailLines = @(Get-Content -LiteralPath $lf.FullName -Tail 2000 -Encoding UTF8 -EA SilentlyContinue)
+            foreach ($tl in $tailLines) {
+              if ($tl -match $logFailPat) {
+                $redacted = ($tl -replace '#t=[^\s&"]+', '#t=REDACTED')
+                if ($redacted.Length -gt 220) { $redacted = $redacted.Substring(0, 220) + "..." }
+                if ($tl -match 'Downloading server binary') { $dlHits++ }
+                if ($tl -match 'WSL setup failed|Failed to install the server|Error downloading server|Remote server installation fails|WebSocket close with status code 1006|terminated') { $failHits++ }
+                if ($samples.Count -lt 6) { [void]$samples.Add($redacted) }
+              }
+            }
+          } catch { }
+        }
+      }
+
+      $retryStorm = ($dlHits -ge 2)
+      $hasIssue = ($failHits -gt 0 -or $retryStorm)
+      if ($hasIssue) {
+        $anyLogFailure = $true
+        [void]$findings.Add([ordered]@{
+          id       = "app_wsl_install_failure"
+          severity = "P1"
+          rule     = "stage-09"
+          fact     = "$($spec.name) 私有日志命中 WSL 安装异常（下载重试=$dlHits, 失败签名=$failHits, 扫描文件=$scannedFiles）"
+          impact   = "WSL 远端服务端安装阻塞或中断，且此类错误不落入 Windows 事件日志"
+        })
+      }
+
+      if ($scannedFiles -gt 0 -or $hasIssue) {
+        [void]$appLogResults.Add([ordered]@{
+          app                    = $spec.name
+          scanned_log_files      = $scannedFiles
+          downloading_hits       = $dlHits
+          failure_signature_hits = $failHits
+          retry_storm            = $retryStorm
+          samples                = @($samples.ToArray())
+        })
+      }
+
+      # Check reset-state trap (e.g. wsl_state.json -> {"distro":""} with recent WSL log activity)
+      if (-not [string]::IsNullOrWhiteSpace($spec.state_rel)) {
+        $stFile = Join-Path $appRoot $spec.state_rel
+        if (Test-Path -LiteralPath $stFile) {
+          try {
+            $stRaw = Get-Content -LiteralPath $stFile -Raw -Encoding UTF8 -EA SilentlyContinue
+            $stObj = $stRaw | ConvertFrom-Json
+            $stDistro = if ($null -ne $stObj.distro) { [string]$stObj.distro } else { "" }
+            $resetAfterFail = ([string]::IsNullOrWhiteSpace($stDistro) -and ($dlHits -gt 0 -or $failHits -gt 0))
+            if ($resetAfterFail) {
+              [void]$findings.Add([ordered]@{
+                id       = "wsl_state_reset_after_failure"
+                severity = "P1"
+                rule     = "stage-09"
+                fact     = "$($spec.name) 的 wsl_state.json 为空 distro，但近期私有日志存在 WSL 下载/安装记录"
+                impact   = "属配置失败后被重置，严禁误判为从未配置过 WSL"
+              })
+            }
+            [void]$stateResetTraps.Add([ordered]@{
+              app                 = $spec.name
+              state_file          = $stFile
+              distro              = $stDistro
+              reset_after_failure = $resetAfterFail
+            })
+          } catch { }
+        }
+      }
+
+      # Check IDE update.mode
+      if (-not [string]::IsNullOrWhiteSpace($spec.settings_rel)) {
+        $setFile = Join-Path $appRoot $spec.settings_rel
+        if (Test-Path -LiteralPath $setFile) {
+          try {
+            $setRaw = Get-Content -LiteralPath $setFile -Raw -Encoding UTF8 -EA SilentlyContinue
+            $uMode = "default(auto)"
+            if ($setRaw -match '"update\.mode"\s*:\s*"([^"]+)"') { $uMode = $Matches[1] }
+            $isManual = ($uMode -ieq "manual" -or $uMode -ieq "none")
+            if (-not $isManual -and ($anyServerBloat -or $hasIssue)) {
+              [void]$updateAdvisories.Add([ordered]@{
+                app           = $spec.name
+                settings_file = $setFile
+                update_mode   = $uMode
+                advisory      = "自动更新开启且存在 WSL server 堆积或安装失败，建议改为 manual 并在更新后 Windows 侧低并发预置 server"
+              })
+            }
+          } catch { }
+        }
+      }
+    }
+  }
+
+  $netProbeObj = if ($IncludeNetProbe.IsPresent) {
+    [ordered]@{
+      coverage = if ($netProbeTargets.Count -gt 0) { "完整检查" } else { "受限" }
+      reason   = "已显式启用 -IncludeNetProbe 执行 WSL 代理 vs 直连对照探测"
+      targets  = @($netProbeTargets.ToArray())
+    }
+  } else {
+    [ordered]@{
+      coverage = "未检查"
+      reason   = "网络探测有流量副作用，默认跳过；征得同意后传 -IncludeNetProbe 执行"
+      targets  = @()
+    }
+  }
+
+  $res = [ordered]@{
+    generated_at       = $genAt
+    skill_version      = $SKILL_VERSION
+    wsl_available      = $wslAvailable
+    registry_mismatch  = $registryMismatch
+    hidden_in_lxss     = @($hiddenInLxss)
+    missing_in_lxss    = @($missingInLxss)
+    distros            = @($distroResults.ToArray())
+    app_private_logs   = @($appLogResults.ToArray())
+    state_reset_traps  = @($stateResetTraps.ToArray())
+    update_advisories  = @($updateAdvisories.ToArray())
+    network_probe      = $netProbeObj
+    findings           = @($findings.ToArray())
+    restrictions       = @($restrictions.ToArray())
+  }
+
+  $json = $res | ConvertTo-Json -Depth 10
+  if (-not [string]::IsNullOrWhiteSpace($OutFile)) {
+    $dirP = [IO.Path]::GetDirectoryName($OutFile)
+    if ($dirP -and -not (Test-Path -LiteralPath $dirP)) { [void][IO.Directory]::CreateDirectory($dirP) }
+    [IO.File]::WriteAllText($OutFile, $json, $utf8NoBom)
+    Write-Host "WSL 跨边界审计完成: $($distroResults.Count) 发行版, $($findings.Count) 发现 -> $OutFile"
+  } else {
+    Write-Output $json
+  }
+  exit 0
+}
+
 switch ($Action) {
   "env"   { Invoke-EnvAction }
   "space" { Invoke-SpaceAction }
@@ -1923,4 +2439,5 @@ switch ($Action) {
   "delta" { Invoke-DeltaAction }
   "rules" { Invoke-RulesAction }
   "dupes" { Invoke-DupesAction }
+  "wsl"   { Invoke-WslAction }
 }
