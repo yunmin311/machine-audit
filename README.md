@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Version: v1.0.2" src="https://img.shields.io/badge/Version-v1.0.2-059669?style=flat-square&labelColor=0F172A"></a>
+  <a href="CHANGELOG.md"><img alt="Version: v1.0.3" src="https://img.shields.io/badge/Version-v1.0.3-059669?style=flat-square&labelColor=0F172A"></a>
   <a href="assets/baseline.schema.json"><img alt="Baseline Schema: v1.2" src="https://img.shields.io/badge/Baseline%20Schema-v1.2-334155?style=flat-square&labelColor=0F172A"></a>
   <a href="https://github.com/yunmin311/machine-audit/actions/workflows/ci.yml"><img alt="CI: PowerShell 5.1" src="https://img.shields.io/github/actions/workflow/status/yunmin311/machine-audit/ci.yml?branch=main&style=flat-square&labelColor=0F172A&label=CI"></a>
   <a href="#6-compatibility-tests--known-limitations"><img alt="Assertions: 160 (50 + 33 + 77)" src="https://img.shields.io/badge/Assertions-160%20(50%2B33%2B77)-059669?style=flat-square&labelColor=0F172A"></a>
@@ -74,7 +74,7 @@
 
 ```text
 machine-audit/
-├── SKILL.md                        # Agent 技能入口规范（v1.0.2：何时用/五铁律/Tier路由表/输出形状）
+├── SKILL.md                        # Agent 技能入口规范（v1.0.3：何时用/五铁律/Tier路由表/输出形状）
 ├── README.md                       # 本说明文档（中英双语；含唯一阶段全览表与全包测试总数）
 ├── CHANGELOG.md                    # 版本变更记录
 ├── LICENSE                         # MIT 开源许可证
@@ -242,7 +242,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\test-agent-helpers
 #### 6.3 已知限制与路线图
 
 - **当前已知限制**：`project-doctor.ps1` 全局 `SilentlyContinue` 的错误吞噬限制已如实声明；`ls-remote` 采用 15s 进程级超时；两段式执行器（`invoke-plan.ps1` / `rollback.ps1`）、L2 预览生成器与宽限期管理**尚未脚本化**（已顺延至 `v1.1` 路线图）；`v1.0.x` 正式支持 Windows（macOS/Linux 命令投影与一机多系统协同规则列为 `v2.0` 路线图）；除阶段 00/02/05/09/11/13/16/18 配套脚本外，其余系统面阶段以规范引导人工/Agent 采样为主。
-- **v1.0.2（当前）**：WSL 跨边界审计增强——`probe.ps1` 新增 `-Action wsl`（公开脚本维持 `3` 个），覆盖 UTF-16 `wsl -l -v` vs `Lxss` 注册表一致性、`ext4.vhdx` 体积、仅扫描运行中发行版内 IDE/Agent remote server 堆积、`%APPDATA%` 私有 WSL 安装失败日志与 `wsl_state.json` 重置陷阱、IDE `update.mode` 建议及 opt-in `-IncludeNetProbe` 代理非对称探测；`stage-05`/`09`/`10`/`16` 与 `SKILL.md` 同步补盲（全套增至 `160` 条断言）。
+- **v1.0.3（当前）**：文件关联与「打开方式」熵增补盲（零脚本膨胀）——`stage-15-residue.md` 新增 `15.9`（`UserChoice` 失效 ProgID、`OpenWithList` 污染占比与单 exe 跨 20+ 扩展滞留、`Applications` 路径缺失、程序在盘仅缺注册/UWP `AppX*`/`WindowsApps` 防误判及 `reg export` 前置备份红线），`SKILL.md` 同步路由信号（全套维持 `160` 条断言、`3` 个公开脚本）。
+- **v1.0.2**：WSL 跨边界审计增强——`probe.ps1` 新增 `-Action wsl`（公开脚本维持 `3` 个），覆盖 UTF-16 `wsl -l -v` vs `Lxss` 注册表一致性、`ext4.vhdx` 体积、仅扫描运行中发行版内 IDE/Agent remote server 堆积、`%APPDATA%` 私有 WSL 安装失败日志与 `wsl_state.json` 重置陷阱、IDE `update.mode` 建议及 opt-in `-IncludeNetProbe` 代理非对称探测；`stage-05`/`09`/`10`/`16` 与 `SKILL.md` 同步补盲（全套增至 `160` 条断言）。
 - **v1.0.1**：工作区总根防污染与伪空壳增强——`probe.ps1 -Action space` 新增 `recycle_bin` 积压快照与 `hygiene_flags`（带 `<64KB` Agent 元数据的时间戳/伪空壳、控制字符/尾随空格异常名、多项目容器根一级散件）并扩展 `\\?\` 支持尾随符；`project-doctor.ps1` 新增同源远端分身聚类、后缀分身识别、伪空壳/异常名细分与总根散件清单；`references/` 补齐总根边界、伪空壳与客户端工作区溯源规程（全套增至 `154` 条断言）。
 - **v1.0.0**：Windows 生产正式版定版——通过外部隔离沙盒 `E2E-1 ~ E2E-7`（含两轮完整趋势 diff、真实 `fsutil` 稀疏文件物理/逻辑比对、文档行数与年龄触发、多副本查重截断、自定义 `-CritPct` 与 `network` 门禁、镜像 SHA256 双写校验及 `147/147` 回归全绿）与离线 8 场景盲测全通；对齐 `project-doctor.ps1` 第 24 行注释术语与 `stage-13-report.md`（`新出现/已消失/改善/恶化/持平`）；`README.md` 顶部升级为居中 Shields.io + 实时 CI 状态徽章。
 - **v0.9.7**：依据 GitHub Actions `windows-latest`（`%TEMP%` 含 `RUNNER~1` 8.3 短路径）真实 CI 日志定位并修复长短路径混用缺陷——`probe.ps1` 新增 `Resolve-WinCanonicalPath` 将 `-Roots`/`-TopDirs`/`-StreamOut`/`-Resume` 与查重根目录统一规范化为完整路径，并修正 `test-agent-helpers.ps1` `$WorkRoot` 初始化及新增 `Torture-9e`（全套 `147` 条断言）。
@@ -298,7 +299,7 @@ Facts & Risks (Read-Only) → Concrete Plan → Preview & Approval Gate → Prec
 
 ```text
 machine-audit/
-├── SKILL.md                        # Agent skill specification (v1.0.2: when to use, 5 iron rules, tiered routing, output shape)
+├── SKILL.md                        # Agent skill specification (v1.0.3: when to use, 5 iron rules, tiered routing, output shape)
 ├── README.md                       # Bilingual documentation (Chinese / English; single stage table & total assertion count)
 ├── CHANGELOG.md                    # Release history
 ├── LICENSE                         # MIT License
@@ -459,7 +460,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\test-agent-helpers
 - **`test-backup-scoring.ps1`**: Covers adversarial backup-scoring counterexamples (missing remote, deleted remote, `.gitignore`-only sole asset, force-pushed/rolled-back remote, empty remote, missing upstream, corrupted index, case-colliding `Main/main` packed-refs, 5 self-referential remote forms, local `.` upstream, stale-cache invariance, and top-level/nested `ReparsePoint` skipping) plus same-remote clone drift, suffix-clone hints, `.workbuddy` timestamp pseudo-empty shells, trailing-space weird names, and loose portfolio root files alongside healthy controls, report integrity, and threshold self-checks, with `try/finally` `%TEMP%` cleanup assertions.
 - **`test-baseline-schema.ps1`**: Validates the mechanical gate itself—positive controls (incl. optional `network` section) plus negative controls for string `free_pct`, empty `owner_note`, missing sections, non-millisecond `run_id`, redline mismatch, non-admin without restrictions, `sampled=false && files=0 && bytes>0`, `scan_status="failed"` (`meta` and `top_dirs`), `scan_status="partial"` with `sampled=false`, custom `-CritPct 20`, empty `network.targets`, invalid `loss_pct`/`dns_ms`, and missing files.
 - **`test-agent-helpers.ps1`**: Covers all seven `scripts/probe.ps1` actions—`env`, `space`, `rules`, `dupes`, `docs`, `delta`, and `wsl` (UTF-16 `wsl -l -v` vs `Lxss` mismatch, `ext4.vhdx` sizing, stopped-distro VM-safe skipping, internal IDE/Agent remote server bloat, `%APPDATA%` private WSL failure logs with token redaction, `wsl_state.json` reset-after-failure trap, IDE `update.mode` advisory, and opt-in `-IncludeNetProbe` proxy asymmetry)—plus Section 9 Torture edge tests and Section 10 portfolio hygiene/pseudo-empty shell checks; all 160 assertions also run automatically via `.github/workflows/ci.yml` on GitHub Actions `windows-latest`.
-- **Known Limitations & Roadmap**: `project-doctor.ps1` uses global `SilentlyContinue` (explicitly declared) and a 15s `ls-remote` timeout; `invoke-plan.ps1` / `rollback.ps1`, L2 preview generation, and quarantine grace-period automation are **not yet implemented** (targeted for `v1.1`, while manual SOP execution per `references/execution-safety.md` remains authoritative in `v1.0.x`); macOS/Linux command projections and multi-OS/dual-boot host coordination are targeted for `v2.0`. (`v1.0.2` added cross-boundary WSL auditing via `probe.ps1 -Action wsl`—UTF-16 `wsl -l -v` vs `Lxss`, `ext4.vhdx`, running-distro IDE/Agent remote server bloat, `%APPDATA%` private WSL failure logs & `wsl_state.json` reset-after-failure trap, IDE `update.mode` advisory, and opt-in `-IncludeNetProbe` WSL proxy asymmetry—plus Stage 05/09/10/16 SOP updates totaling `160` assertions; `v1.0.1` added portfolio-root hygiene & pseudo-empty shell detection totaling `154` assertions; `v1.0.0` marked the Production Windows Release after `E2E-1 ~ E2E-7`, 8-scenario blind Skill evaluation, and `147/147` CI pass.)
+- **Known Limitations & Roadmap**: `project-doctor.ps1` uses global `SilentlyContinue` (explicitly declared) and a 15s `ls-remote` timeout; `invoke-plan.ps1` / `rollback.ps1`, L2 preview generation, and quarantine grace-period automation are **not yet implemented** (targeted for `v1.1`, while manual SOP execution per `references/execution-safety.md` remains authoritative in `v1.0.x`); macOS/Linux command projections and multi-OS/dual-boot host coordination are targeted for `v2.0`. (`v1.0.3` added compact file-association & `OpenWithList` entropy rules in `stage-15-residue.md` §15.9—covering broken `UserChoice` ProgIDs, `OpenWithList` pollution thresholds, `WindowsApps`/UWP/unregistered-but-present false-positive guards, and mandatory `reg export` backup gates without adding script bloat; `v1.0.2` added cross-boundary WSL auditing via `probe.ps1 -Action wsl`—UTF-16 `wsl -l -v` vs `Lxss`, `ext4.vhdx`, running-distro IDE/Agent remote server bloat, `%APPDATA%` private WSL failure logs & `wsl_state.json` reset-after-failure trap, IDE `update.mode` advisory, and opt-in `-IncludeNetProbe` WSL proxy asymmetry—plus Stage 05/09/10/16 SOP updates totaling `160` assertions; `v1.0.1` added portfolio-root hygiene & pseudo-empty shell detection totaling `154` assertions; `v1.0.0` marked the Production Windows Release after `E2E-1 ~ E2E-7`, 8-scenario blind Skill evaluation, and `147/147` CI pass.)
 
 ---
 

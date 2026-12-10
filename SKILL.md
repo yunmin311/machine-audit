@@ -9,7 +9,7 @@ description: >-
   at runtime instead of assuming machine type; diagnosis is read-only and mutations
   require an approved plan batch with before/after verification.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   category: "system-health"
   platforms: "windows (v2 roadmap: macOS/Linux)"
   scope: "diagnose-plan-execute-gated"
@@ -59,7 +59,7 @@ metadata:
 | 开机莫名自启 / 怀疑被浏览器或任务劫持 | `references/stage-08-persistence.md` |
 | 备份够不够 / 仓库同步是真是假 | `references/stage-11-backup.md` + `scripts/project-doctor.ps1` |
 | 网络慢 / 代理黑洞 / VPN / WSL 代理非对称 / 测三目标链路基线 | `references/stage-16-network.md` + `scripts/probe.ps1 -Action wsl -IncludeNetProbe` |
-| 删不干净 / 死快捷方式 / 伪空壳 / 控制字符名 / 服务空跑 | `references/stage-15-residue.md` |
+| 删不干净 / 打开方式乱或文件关联失效 / 死快捷方式 / 伪空壳 / 控制字符名 / 服务空跑 | `references/stage-15-residue.md` |
 | 要动手删改 / 出批前预览 / 验空间真释放了 | `references/execution-safety.md` + `docs/design/execution-safety.md` + `scripts/probe.ps1 -Action delta` |
 | 写报告 / 基线校验 / 与上一轮做结构 diff | `references/stage-13-report.md` + `assets/baseline.schema.json` + `scripts/baseline-check.ps1` |
 | 文档或笔记爆炸 / 会话与工作日志膨胀 | `references/memory-hygiene.md` + `scripts/probe.ps1 -Action docs` |
